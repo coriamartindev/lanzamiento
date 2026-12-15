@@ -1,6 +1,8 @@
+import { lookupPhone } from '../server/desafio.js';
 import { assignedSetterWhatsapp } from '../server/launch-setters.js';
 import { createNativeStore } from '../server/webinar-native-store.js';
 import { NATIVE_CAMPAIGN_ID } from '../server/webinar-native.js';
+import { LAUNCH_CAMPAIGN_ID, PREVIOUS_CAMPAIGN_ID } from '../server/launch-routing.js';
 
 const ADVISOR_FIELD = 't4wuwvA3ttgiJOCMviBw';
 const WHATSAPP_FIELD = 's8c6GejwM14rq7JT2MVA';
@@ -26,7 +28,10 @@ export function advisorWhatsapp(contact, advisorName) {
   return /^[1-9]\d{7,14}$/.test(number) ? `https://wa.me/${number}` : null;
 }
 
-export function createAdvisorHandler({ fetchImpl = fetch, store = createNativeStore(), env = process.env } = {}) {
+export function createAdvisorHandler({ fetchImpl = fetch, store, env = process.env } = {}) {
+  // El asesor lo escribe el flujo de GHL en el campo "Setter webinar". La base de datos es un respaldo opcional:
+  // sin DATABASE_URL, un contacto sin asesor todavía queda como "pending" en vez de dar error.
+  const lookupStore = store || (env.DATABASE_URL || env.POSTGRES_URL ? createNativeStore() : null);
   return async function handler(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'POST') {
@@ -36,7 +41,7 @@ export function createAdvisorHandler({ fetchImpl = fetch, store = createNativeSt
     const value = req.body?.identifier ?? req.body?.email;
     const input = typeof value === 'string' ? value.trim() : '';
     const isEmail = input.includes('@');
-    const identifier = isEmail ? input.toLowerCase() : input.replace(/[\s()-]/g, '');
+    const identifier = isEmail ? input.toLowerCase() : lookupPhone(input);
     if (input.length > 254 || (isEmail ? !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier) : !/^\+[1-9]\d{7,14}$/.test(identifier))) {
       return res.status(400).json({ error: 'Ingresá tu email o teléfono con código de país (por ejemplo, +54).' });
     }
@@ -60,7 +65,8 @@ export function createAdvisorHandler({ fetchImpl = fetch, store = createNativeSt
         const whatsappUrl = assignedSetterWhatsapp(contact, advisorName) || advisorWhatsapp(contact, advisorName);
         return res.status(200).json({ status: 'found', advisorName, ...(whatsappUrl ? { whatsappUrl } : {}) });
       }
-      const job = await store.get({ campaignId: 'webinar:2026-11-26:ghl', contactId: contact.id }) || await store.get({ campaignId: NATIVE_CAMPAIGN_ID, contactId: contact.id });
+      if (!lookupStore) return res.status(200).json({ status: 'pending' });
+      const job = await lookupStore.get({ campaignId: LAUNCH_CAMPAIGN_ID, contactId: contact.id }) || await lookupStore.get({ campaignId: PREVIOUS_CAMPAIGN_ID, contactId: contact.id }) || await lookupStore.get({ campaignId: NATIVE_CAMPAIGN_ID, contactId: contact.id });
       if (!job) return res.status(200).json({ status: 'not_found' });
       if (!job.setterId || !job.setterName?.trim()) return res.status(200).json({ status: 'pending' });
       const advisorName = job.setterName.trim();
